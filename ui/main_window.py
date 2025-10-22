@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
 from PyQt6.QtCore import Qt, pyqtSignal, QSize
 from PyQt6.QtGui import QFont, QIcon
 import socket
+from .icon_loader import load_app_icon
 
 
 class QuitDialog(QDialog):
@@ -285,6 +286,9 @@ class MainWindow(QMainWindow):
     def init_ui(self):
         self.setWindowTitle("LAN 对讲机")
         self.setMinimumSize(600, 500)
+        
+        # 设置窗口图标
+        self.setWindowIcon(load_app_icon())
         
         # 中央widget
         central_widget = QWidget()

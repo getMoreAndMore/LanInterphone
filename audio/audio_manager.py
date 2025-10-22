@@ -27,6 +27,7 @@ class AudioManager:
         self.play_queue = queue.Queue(maxsize=50)
         self.play_thread = None
         self.play_stream = None
+        self.play_lock = threading.Lock()  # 播放线程锁
         
         # 实时发送队列（避免阻塞音频线程）
         self.send_queue = queue.Queue(maxsize=100)
@@ -37,6 +38,10 @@ class AudioManager:
         self.on_recording_started: Callable = None
         self.on_recording_stopped: Callable[[bytes], None] = None
         self.on_audio_chunk: Callable[[bytes], None] = None  # 实时音频块回调
+        
+        # 日志计数器（减少日志输出）
+        self.play_log_counter = 0
+        self.receive_log_counter = 0
         
         # 启动发送线程
         self._start_send_thread()
@@ -170,33 +175,47 @@ class AudioManager:
                 pass
     
     def play_audio(self, audio_data: bytes):
-        """播放音频数据"""
+        """播放音频数据（优化版，减少阻塞）"""
         try:
             # 将字节数据转换为numpy数组
             audio_array = np.frombuffer(audio_data, dtype='int16')
+            
+            # 减少日志输出（每20次输出一次）
+            self.receive_log_counter += 1
+            if self.receive_log_counter % 20 == 0:
+                print(f"[AudioManager] 接收音频 #{self.receive_log_counter}, 队列大小: {self.play_queue.qsize()}")
             
             # 添加到播放队列（非阻塞，避免卡死）
             try:
                 self.play_queue.put_nowait(audio_array)
             except queue.Full:
-                # 队列满了，清理一半旧数据，保持实时性
-                print("[AudioManager] 播放队列已满，清理旧数据")
-                for _ in range(25):  # 清理25个旧音频块
+                # 队列满了，快速丢弃一些旧数据（不要全部清理，避免卡顿）
+                discarded = 0
+                for _ in range(10):  # 只清理10个，快速释放空间
                     try:
                         self.play_queue.get_nowait()
+                        discarded += 1
                     except queue.Empty:
                         break
-                # 再次尝试放入
+                
+                if discarded > 0 and self.receive_log_counter % 20 == 0:
+                    print(f"[AudioManager] 播放队列满，已丢弃 {discarded} 个旧音频块")
+                
+                # 再次尝试放入（不阻塞）
                 try:
                     self.play_queue.put_nowait(audio_array)
                 except queue.Full:
-                    pass  # 仍然满，丢弃这一帧
+                    pass  # 仍然满，直接丢弃这一帧，避免阻塞
             
-            # 如果播放线程未启动，启动它
+            # 如果播放线程未启动，启动它（使用锁保护）
             if not self.playing:
-                self._start_playback()
+                with self.play_lock:
+                    if not self.playing:  # 双重检查
+                        self._start_playback()
         except Exception as e:
-            print(f"[AudioManager] 播放音频失败: {e}")
+            # 减少错误日志输出频率
+            if self.receive_log_counter % 50 == 0:
+                print(f"[AudioManager] 播放音频失败: {e}")
     
     def _start_playback(self):
         """启动播放线程"""
@@ -211,43 +230,63 @@ class AudioManager:
         print("[AudioManager] 播放线程已启动")
     
     def _playback_loop(self):
-        """播放循环"""
+        """播放循环（优化版，减少日志输出）"""
         print("[AudioManager] 播放循环开始运行")
+        stream = None
         try:
             print("[AudioManager] 正在创建音频输出流...")
-            with sd.OutputStream(
+            stream = sd.OutputStream(
                 samplerate=self.sample_rate,
                 channels=self.channels,
                 dtype='int16',
-                blocksize=0  # 使用默认blocksize
-            ) as stream:
-                print(f"[AudioManager] 音频输出流已创建，采样率: {self.sample_rate}, 通道: {self.channels}")
-                
-                audio_count = 0
-                while self.playing or not self.play_queue.empty():
-                    try:
-                        audio_data = self.play_queue.get(timeout=1)
-                        audio_count += 1
-                        
-                        # 每10个音频块输出一次日志，避免刷屏
-                        if audio_count % 10 == 0:
-                            print(f"[AudioManager] 正在播放音频块 #{audio_count}，队列大小: {self.play_queue.qsize()}")
-                        
-                        stream.write(audio_data)
-                        
-                    except queue.Empty:
-                        continue
-                    except Exception as e:
+                blocksize=2048  # 设置合理的blocksize，避免延迟
+            )
+            stream.start()
+            print(f"[AudioManager] 音频输出流已创建，采样率: {self.sample_rate}")
+            
+            audio_count = 0
+            idle_count = 0  # 空闲计数，用于自动退出
+            
+            while self.playing:
+                try:
+                    # 短超时，快速响应停止信号
+                    audio_data = self.play_queue.get(timeout=0.5)
+                    audio_count += 1
+                    idle_count = 0  # 重置空闲计数
+                    
+                    # 减少日志输出（每50个音频块输出一次）
+                    self.play_log_counter += 1
+                    if self.play_log_counter % 50 == 0:
+                        print(f"[AudioManager] 播放进度: {audio_count} 块，队列: {self.play_queue.qsize()}")
+                    
+                    # 播放音频（非阻塞写入）
+                    stream.write(audio_data)
+                    
+                except queue.Empty:
+                    idle_count += 1
+                    # 如果连续空闲超过10次（5秒），且不再播放，则退出
+                    if idle_count > 10 and not self.playing:
+                        print("[AudioManager] 播放队列长时间空闲，退出播放循环")
+                        break
+                    continue
+                except Exception as e:
+                    # 减少错误日志频率
+                    if audio_count % 50 == 0:
                         print(f"[AudioManager] 播放音频块错误: {e}")
-                        import traceback
-                        traceback.print_exc()
-                
-                print(f"[AudioManager] 播放循环结束，共播放 {audio_count} 个音频块")
+            
+            print(f"[AudioManager] 播放循环结束，共播放 {audio_count} 个音频块")
         except Exception as e:
             print(f"[AudioManager] 创建/使用播放流失败: {e}")
             import traceback
             traceback.print_exc()
         finally:
+            # 确保流被关闭
+            if stream:
+                try:
+                    stream.stop()
+                    stream.close()
+                except:
+                    pass
             self.playing = False
             print("[AudioManager] 播放线程已退出")
     

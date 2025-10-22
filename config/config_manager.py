@@ -27,7 +27,8 @@ class ConfigManager:
             "theme": "light",
             "audio_codec": "pcm",
             "port": 9527,
-            "last_members": [],
+            "last_members": [],  # 上次房间成员列表 [{"name": "xxx", "ip": "xxx"}, ...]
+            "room_members": {},  # 房间成员字典 {room_name: [{"name": "xxx", "ip": "xxx"}, ...]}
             "auto_start": False,
             "close_to_tray": True,  # 关闭时最小化到托盘
         }
@@ -79,6 +80,28 @@ class ConfigManager:
         """重置配置为默认值"""
         self.config = self.default_config.copy()
         self.save()
+    
+    def save_room_members(self, room_name: str, members: list):
+        """保存房间成员信息"""
+        room_members = self.config.get("room_members", {})
+        room_members[room_name] = members
+        self.set("room_members", room_members)
+        # 同时更新last_members
+        self.set("last_members", members)
+    
+    def get_room_members(self, room_name: str):
+        """获取房间成员信息"""
+        room_members = self.config.get("room_members", {})
+        return room_members.get(room_name, [])
+    
+    def clear_room_state(self):
+        """清除房间状态"""
+        self.update(
+            room_name="",
+            room_host="",
+            is_host=False,
+            last_members=[]
+        )
     
     def get_local_ip(self):
         """获取本机局域网IP"""

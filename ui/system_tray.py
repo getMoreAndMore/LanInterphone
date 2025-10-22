@@ -4,8 +4,7 @@
 from PyQt6.QtWidgets import QSystemTrayIcon, QMenu
 from PyQt6.QtGui import QIcon, QAction
 from PyQt6.QtCore import pyqtSignal, QObject
-from PIL import Image, ImageDraw
-import io
+from .icon_loader import load_app_icon
 
 
 class SystemTray(QObject):
@@ -25,7 +24,7 @@ class SystemTray(QObject):
     def init_tray(self):
         """初始化系统托盘"""
         # 创建托盘图标
-        icon = self.create_icon()
+        icon = load_app_icon()
         self.tray_icon = QSystemTrayIcon(icon)
         
         # 创建右键菜单
@@ -87,35 +86,4 @@ class SystemTray(QObject):
                 duration
             )
     
-    @staticmethod
-    def create_icon():
-        """创建托盘图标"""
-        # 创建一个简单的麦克风图标
-        size = 64
-        img = Image.new('RGBA', (size, size), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(img)
-        
-        # 绘制麦克风图标
-        # 麦克风主体
-        draw.ellipse([18, 10, 46, 38], fill=(70, 130, 180), outline=(50, 100, 150), width=2)
-        draw.rectangle([18, 24, 46, 38], fill=(70, 130, 180))
-        
-        # 麦克风支架
-        draw.arc([12, 32, 52, 54], 0, 180, fill=(50, 100, 150), width=3)
-        draw.line([32, 52, 32, 58], fill=(50, 100, 150), width=3)
-        draw.line([22, 58, 42, 58], fill=(50, 100, 150), width=3)
-        
-        # 保存为字节流
-        byte_io = io.BytesIO()
-        img.save(byte_io, 'PNG')
-        byte_io.seek(0)
-        
-        # 创建QIcon
-        icon = QIcon()
-        from PyQt6.QtGui import QPixmap
-        pixmap = QPixmap()
-        pixmap.loadFromData(byte_io.read())
-        icon.addPixmap(pixmap)
-        
-        return icon
 

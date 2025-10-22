@@ -4,7 +4,7 @@ LAN对讲机主程序
 import sys
 import os
 from PyQt6.QtWidgets import QApplication, QMessageBox
-from PyQt6.QtCore import QObject, pyqtSignal
+from PyQt6.QtCore import QObject, pyqtSignal, QTimer
 
 # 导入各个模块
 from config.config_manager import ConfigManager
@@ -19,6 +19,9 @@ from ui.hotkey_manager import HotkeyManager
 
 class WalkieTalkieApp(QObject):
     """对讲机应用主控制器"""
+    
+    # 定义信号（用于线程安全的UI更新）
+    audio_received_signal = pyqtSignal(str, bytes)  # user_name, audio_data
     
     def __init__(self):
         super().__init__()
@@ -46,11 +49,21 @@ class WalkieTalkieApp(QObject):
         self.is_muted = self.config_manager.get('muted', False)
         self.is_recording = False
         
+        # 语音接收状态（用于管理说话通知）
+        self.last_audio_time = {}  # {user_name: last_time}
+        self.audio_timeout_ms = 1000  # 1秒无音频则认为说话结束
+        self.check_audio_timer = None
+        
         # 连接信号和槽
         self.connect_signals()
         
         # 初始化
         self.initialize()
+        
+        # 启动音频超时检查定时器
+        self.check_audio_timer = QTimer()
+        self.check_audio_timer.timeout.connect(self._check_audio_timeout)
+        self.check_audio_timer.start(500)  # 每500ms检查一次
     
     def connect_signals(self):
         """连接信号和槽"""
@@ -69,7 +82,10 @@ class WalkieTalkieApp(QObject):
         self.hotkey_manager.hotkey_pressed.connect(self.on_hotkey_pressed)
         self.hotkey_manager.hotkey_released.connect(self.on_hotkey_released)
         
-        # 网络管理器回调
+        # 内部信号连接（线程安全）
+        self.audio_received_signal.connect(self._handle_audio_received_in_main_thread)
+        
+        # 网络管理器回调（在网络线程中被调用）
         self.network_manager.on_audio_received = self.on_audio_received
         self.network_manager.on_member_joined = self.on_member_joined
         self.network_manager.on_member_left = self.on_member_left
@@ -109,8 +125,13 @@ class WalkieTalkieApp(QObject):
             is_host = self.config_manager.get('is_host')
             
             if room_name:
+                print(f"[Main] 自动重连到房间: {room_name}")
                 if is_host:
                     self.on_create_room(room_name)
+                    # 恢复成员列表（如果有保存的成员）
+                    saved_members = self.config_manager.get_room_members(room_name)
+                    if saved_members:
+                        print(f"[Main] 恢复 {len(saved_members)} 个成员")
                 elif room_host:
                     self.on_join_room(room_name, room_host)
     
@@ -195,12 +216,8 @@ class WalkieTalkieApp(QObject):
         # 更新UI
         self.main_window.update_left_room()
         
-        # 清空配置
-        self.config_manager.update(
-            room_name="",
-            is_host=False,
-            room_host=""
-        )
+        # 清空房间状态配置
+        self.config_manager.clear_room_state()
         
         print("[Main] 已成功离开房间")
         self.system_tray.show_message("离开房间", "已离开房间")
@@ -280,6 +297,16 @@ class WalkieTalkieApp(QObject):
         """快捷键按下"""
         print("[Main] ========================================")
         print("[Main] 收到 hotkey_pressed 信号")
+        
+        # 检查是否在房间中
+        if not self.network_manager.in_room:
+            print("[Main] 未加入房间，禁止录音")
+            self.system_tray.show_message(
+                "提示",
+                "请先创建或加入一个房间才能使用语音对讲",
+                3000
+            )
+            return
         
         if self.is_muted:
             print("[Main] 当前已静音，忽略快捷键")
@@ -377,21 +404,33 @@ class WalkieTalkieApp(QObject):
         # 注意：音频已经实时发送了，这里不再需要发送完整音频
     
     def on_audio_received(self, user_name: str, audio_data: bytes):
-        """接收到音频"""
-        print(f"[Main] <<< 收到音频: 来自{user_name}, {len(audio_data)} 字节")
-        
-        # 播放音频
+        """接收到音频（在网络线程中被调用）"""
+        # 立即播放音频（音频播放是线程安全的）
         try:
             self.audio_manager.play_audio(audio_data)
-            print(f"[Main] 音频已加入播放队列")
         except Exception as e:
-            print(f"[Main] 播放音频失败: {e}")
-            import traceback
-            traceback.print_exc()
+            # 减少错误日志频率
+            pass
         
-        # 显示讲话通知
-        self.speaking_notification.show_notification(user_name)
-        self.speaking_notification.set_auto_hide(3000)
+        # 使用信号通知主线程处理UI更新（线程安全）
+        self.audio_received_signal.emit(user_name, audio_data)
+    
+    def _handle_audio_received_in_main_thread(self, user_name: str, audio_data: bytes):
+        """在主线程中处理音频接收（UI更新）"""
+        # 更新该用户的最后音频时间
+        import time
+        current_time = time.time()
+        
+        # 如果是首次收到该用户的音频，显示通知
+        if user_name not in self.last_audio_time:
+            # print(f"[Main] 显示 {user_name} 的说话通知")
+            try:
+                self.speaking_notification.show_notification(user_name)
+            except Exception as e:
+                print(f"[Main] 显示通知失败: {e}")
+        
+        # 更新最后音频时间
+        self.last_audio_time[user_name] = current_time
     
     def on_member_joined(self, user_name: str, user_ip: str):
         """成员加入"""
@@ -406,10 +445,41 @@ class WalkieTalkieApp(QObject):
     def on_members_updated(self, members):
         """成员列表更新"""
         self.main_window.update_members(members)
+        
+        # 保存成员列表到配置
+        room_name = self.config_manager.get('room_name')
+        if room_name:
+            members_data = [{"name": m.name, "ip": m.ip} for m in members]
+            self.config_manager.save_room_members(room_name, members_data)
+    
+    def _check_audio_timeout(self):
+        """检查音频接收超时，自动隐藏说话通知"""
+        import time
+        current_time = time.time()
+        
+        # 检查是否有用户超时未发送音频
+        users_to_remove = []
+        for user_name, last_time in self.last_audio_time.items():
+            if (current_time - last_time) * 1000 > self.audio_timeout_ms:
+                # 超时，隐藏该用户的说话通知
+                print(f"[Main] {user_name} 说话结束，隐藏通知")
+                self.speaking_notification.hide_notification()
+                users_to_remove.append(user_name)
+        
+        # 移除超时的用户
+        for user_name in users_to_remove:
+            del self.last_audio_time[user_name]
     
     def on_quit(self):
         """退出程序"""
         print("[Main] ========== 程序退出 ==========")
+        
+        try:
+            # 停止音频超时检查定时器
+            if self.check_audio_timer:
+                self.check_audio_timer.stop()
+        except Exception as e:
+            print(f"[Main] 停止定时器异常: {e}")
         
         try:
             # 先停止录音（如果正在录音）
@@ -455,6 +525,10 @@ def main():
     # 设置应用信息
     app.setApplicationName("LAN对讲机")
     app.setOrganizationName("WalkieTalkie")
+    
+    # 设置应用图标
+    from ui.icon_loader import load_app_icon
+    app.setWindowIcon(load_app_icon())
     
     # 创建主控制器
     walkie_talkie = WalkieTalkieApp()

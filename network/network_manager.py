@@ -57,6 +57,15 @@ class NetworkManager:
         # 心跳线程
         self.heartbeat_thread = None
         self.last_heartbeat = {}
+        
+        # 日志计数器（减少日志输出）
+        self.send_log_counter = 0
+        self.receive_log_counter = 0
+    
+    @property
+    def in_room(self):
+        """是否在房间中"""
+        return bool(self.room_name and (self.is_host or self.members))
     
     def start(self, user_name: str):
         """启动网络服务"""
@@ -118,29 +127,29 @@ class NetworkManager:
         self.is_host = False
     
     def send_audio(self, audio_data: bytes):
-        """发送音频数据（优化版：直接发送，不分块）"""
+        """发送音频数据（优化版：减少日志输出）"""
         if not self.members:
-            print(f"[NetworkManager] 无法发送：没有成员")
+            # print(f"[NetworkManager] 无法发送：没有成员")
             return
         
-        print(f"[NetworkManager] 准备发送音频 {len(audio_data)} 字节给 {len(self.members)} 个成员")
-        print(f"[NetworkManager] 成员列表: {[f'{ip}' for ip in self.members.keys()]}")
+        # 减少日志输出（每20次输出一次）
+        self.send_log_counter += 1
+        if self.send_log_counter % 20 == 0:
+            print(f"[NetworkManager] 发送音频 #{self.send_log_counter}: {len(audio_data)} 字节 -> {len(self.members)} 成员")
         
-        # 如果数据不是太大，直接发送（UDP最大约65KB，我们限制在60KB）
+        # 直接发送（UDP最大约65KB，我们限制在60KB）
         if len(audio_data) <= 60000:
             try:
                 self._broadcast_message(self.MSG_AUDIO, {
                     "user": self.user_name,
                     "data": audio_data.hex()
                 })
-                print(f"[NetworkManager] 音频已发送")
             except Exception as e:
-                print(f"[NetworkManager] 发送音频失败: {e}")
-                import traceback
-                traceback.print_exc()
+                # 减少错误日志频率
+                if self.send_log_counter % 50 == 0:
+                    print(f"[NetworkManager] 发送音频失败: {e}")
         else:
             # 数据太大，分块发送
-            print(f"[NetworkManager] 数据过大，分块发送")
             chunk_size = 30000  # 30KB per chunk
             chunks = [audio_data[i:i+chunk_size] for i in range(0, len(audio_data), chunk_size)]
             
@@ -152,11 +161,10 @@ class NetworkManager:
                         "chunk": i,
                         "total": len(chunks)
                     })
-                    print(f"[NetworkManager] 音频块 {i+1}/{len(chunks)} 已发送")
                 except Exception as e:
-                    print(f"[NetworkManager] 发送音频块{i}失败: {e}")
-                    import traceback
-                    traceback.print_exc()
+                    # 减少错误日志频率
+                    if i == 0:  # 只在第一块失败时输出
+                        print(f"[NetworkManager] 发送音频块{i}失败: {e}")
     
     def _send_message(self, ip: str, msg_type: str, data: dict):
         """发送消息到指定IP"""
@@ -195,24 +203,27 @@ class NetworkManager:
             msg_data = message.get("data", {})
             
             if msg_type == self.MSG_AUDIO:
-                # 音频数据
+                # 音频数据（优化：减少日志输出）
                 audio_hex = msg_data.get("data", "")
                 user = msg_data.get("user", "未知")
-                print(f"[NetworkManager] 收到音频数据 from {user}@{sender_ip}, hex长度: {len(audio_hex)}")
+                
+                # 减少日志输出（每30次输出一次）
+                self.receive_log_counter += 1
+                # if self.receive_log_counter % 30 == 0:
+                #     print(f"[NetworkManager] 接收音频 #{self.receive_log_counter} from {user}, {len(audio_hex)//2} 字节")
                 
                 try:
                     audio_data = bytes.fromhex(audio_hex)
-                    print(f"[NetworkManager] 解码后音频: {len(audio_data)} 字节")
                     
                     if self.on_audio_received:
+                        # 快速传递给回调，不要阻塞接收线程
                         self.on_audio_received(user, audio_data)
-                        print(f"[NetworkManager] 音频已传递给回调")
-                    else:
-                        print(f"[NetworkManager] 警告：on_audio_received回调未设置")
+                    # else:
+                    #     print(f"[NetworkManager] 警告：on_audio_received回调未设置")
                 except Exception as e:
-                    print(f"[NetworkManager] 处理音频数据失败: {e}")
-                    import traceback
-                    traceback.print_exc()
+                    # 减少错误日志频率
+                    if self.receive_log_counter % 100 == 0:
+                        print(f"[NetworkManager] 处理音频数据失败: {e}")
             
             elif msg_type == self.MSG_JOIN:
                 # 有人加入房间
