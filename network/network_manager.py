@@ -34,6 +34,7 @@ class NetworkManager:
     MSG_HEARTBEAT = "HEARTBEAT"
     MSG_MEMBERS = "MEMBERS"
     MSG_MEMBER_LIST = "MEMBER_LIST"
+    MSG_ROOM_RESTART = "ROOM_RESTART"  # 房间重启（房主重连）
     
     def __init__(self, port: int = 9527, config_manager=None):
         self.port = port
@@ -125,6 +126,56 @@ class NetworkManager:
         self.members.clear()
         self.room_name = ""
         self.is_host = False
+    
+    def notify_room_restart(self, member_ips: list, retry_count: int = 3):
+        """房主重连时通知之前的成员
+        
+        Args:
+            member_ips: 之前保存的成员IP列表
+            retry_count: 重试次数，默认3次
+        """
+        if not self.is_host:
+            return
+        
+        print(f"[NetworkManager] 房主重连，通知 {len(member_ips)} 个成员（重试{retry_count}次）")
+        
+        local_ip = self._get_local_ip()
+        
+        # 向每个之前的成员发送房间重启消息
+        for ip in member_ips:
+            if ip == local_ip:  # 跳过自己
+                continue
+            
+            # 多次尝试发送，提高成功率
+            success = False
+            for attempt in range(retry_count):
+                try:
+                    self._send_message(ip, self.MSG_ROOM_RESTART, {
+                        "room": self.room_name,
+                        "host": self.user_name,
+                        "host_ip": local_ip
+                    })
+                    
+                    if attempt == 0:
+                        print(f"[NetworkManager] 已通知成员: {ip}")
+                    else:
+                        print(f"[NetworkManager] 重试 {attempt+1} 次通知成员: {ip}")
+                    
+                    success = True
+                    break  # 成功则退出重试循环
+                    
+                except Exception as e:
+                    if attempt == retry_count - 1:  # 最后一次尝试失败
+                        print(f"[NetworkManager] 通知成员 {ip} 失败（已重试{retry_count}次）: {e}")
+                    else:
+                        # 短暂延迟后重试
+                        import time
+                        time.sleep(0.05)  # 50ms延迟
+            
+            if success:
+                print(f"[NetworkManager] ✓ 成员 {ip} 已收到通知")
+            else:
+                print(f"[NetworkManager] ✗ 成员 {ip} 可能已离线")
     
     def send_audio(self, audio_data: bytes):
         """发送音频数据（优化版：减少日志输出）"""
@@ -229,16 +280,28 @@ class NetworkManager:
                 # 有人加入房间
                 user = msg_data.get("user")
                 user_ip = msg_data.get("ip", sender_ip)
+                room = msg_data.get("room", "")
+                
+                print(f"[NetworkManager] ========== 收到加入请求 ==========")
+                print(f"[NetworkManager] 用户: {user} ({user_ip})")
+                print(f"[NetworkManager] 房间: {room}")
                 
                 if self.is_host:
                     # 房主：添加成员并广播成员列表
+                    print(f"[NetworkManager] 房主确认：添加成员 {user}")
                     self.members[user_ip] = Member(user, user_ip)
+                    
                     if self.on_member_joined:
                         self.on_member_joined(user, user_ip)
                     
                     # 发送当前成员列表给所有人
                     member_list = [m.to_dict() for m in self.members.values()]
+                    print(f"[NetworkManager] 广播成员列表（共 {len(member_list)} 人）")
                     self._broadcast_message(self.MSG_MEMBER_LIST, {"members": member_list})
+                    print(f"[NetworkManager] ✓ 成员 {user} 已成功加入房间")
+                else:
+                    print(f"[NetworkManager] 忽略（本机不是房主）")
+                print(f"[NetworkManager] ============================================")
             
             elif msg_type == self.MSG_LEAVE:
                 # 有人离开房间
@@ -251,6 +314,37 @@ class NetworkManager:
                     if self.is_host:
                         member_list = [m.to_dict() for m in self.members.values()]
                         self._broadcast_message(self.MSG_MEMBER_LIST, {"members": member_list})
+            
+            elif msg_type == self.MSG_ROOM_RESTART:
+                # 房主重连，房间重启
+                room_name = msg_data.get("room")
+                host_name = msg_data.get("host")
+                host_ip = msg_data.get("host_ip")
+                
+                print(f"[NetworkManager] ========== 收到房间重启通知 ==========")
+                print(f"[NetworkManager] 房间: {room_name}")
+                print(f"[NetworkManager] 房主: {host_name} ({host_ip})")
+                
+                # 如果当前不是房主，自动重新加入房间
+                if not self.is_host:
+                    self.room_name = room_name
+                    self.members.clear()
+                    self.members[host_ip] = Member(host_name, host_ip)
+                    
+                    print(f"[NetworkManager] 准备重新加入房间...")
+                    
+                    # 发送加入请求（关键：让房主知道我还在线）
+                    self._send_message(host_ip, self.MSG_JOIN, {
+                        "user": self.user_name,
+                        "room": room_name,
+                        "ip": self._get_local_ip()
+                    })
+                    
+                    print(f"[NetworkManager] ✓ 已发送加入请求到房主 {host_ip}")
+                    print(f"[NetworkManager] 等待房主确认...")
+                else:
+                    print(f"[NetworkManager] 忽略（本机就是房主）")
+                print(f"[NetworkManager] ============================================")
             
             elif msg_type == self.MSG_MEMBER_LIST:
                 # 收到成员列表更新

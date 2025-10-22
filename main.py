@@ -115,10 +115,8 @@ class WalkieTalkieApp(QObject):
         # 更新静音状态
         self.system_tray.update_mute_status(self.is_muted)
         
-        # 显示主窗口
-        self.main_window.show()
-        
-        # 检查是否需要自动重连
+        # 检查是否需要自动重连（在显示窗口前）
+        auto_reconnected = False
         if self.config_manager.get('auto_rejoin'):
             room_name = self.config_manager.get('room_name')
             room_host = self.config_manager.get('room_host')
@@ -126,14 +124,50 @@ class WalkieTalkieApp(QObject):
             
             if room_name:
                 print(f"[Main] 自动重连到房间: {room_name}")
+                auto_reconnected = True
+                
                 if is_host:
-                    self.on_create_room(room_name)
-                    # 恢复成员列表（如果有保存的成员）
+                    # 房主：创建房间并恢复成员列表
+                    # 注意：先读取历史成员，再创建房间（避免覆盖历史数据）
                     saved_members = self.config_manager.get_room_members(room_name)
+                    
+                    # 直接调用网络管理器创建房间，避免触发保存逻辑
+                    self.network_manager.create_room(room_name)
+                    self.main_window.update_room_status(room_name, True)
+                    
+                    # 保存房间配置（不保存成员列表）
+                    self.config_manager.update(
+                        room_name=room_name,
+                        is_host=True,
+                        room_host=self.config_manager.get_local_ip()
+                    )
+                    
+                    # 恢复成员列表（会通知历史成员）
                     if saved_members:
-                        print(f"[Main] 恢复 {len(saved_members)} 个成员")
-                elif room_host:
-                    self.on_join_room(room_name, room_host)
+                        print(f"[Main] 恢复 {len(saved_members)} 个历史成员")
+                        self._restore_members(saved_members)
+                    else:
+                        print(f"[Main] 没有历史成员，创建新房间")
+                        # 仅更新UI，不保存（避免覆盖可能的历史数据）
+                        self.main_window.update_members(self.network_manager.get_members_list())
+                else:
+                    # 普通成员：加入房间（等待房主回复成员列表）
+                    if room_host:
+                        print(f"[Main] 普通成员重连，加入房间: {room_name} @ {room_host}")
+                        self.on_join_room(room_name, room_host)
+                        print(f"[Main] 已发送加入请求，等待房主回复成员列表...")
+        
+        # 检查是否开机启动且需要最小化到托盘
+        start_minimized = self.config_manager.get('start_minimized', False)
+        is_autostart = self.config_manager.get('is_autostart_session', False)
+        
+        if is_autostart and start_minimized:
+            # 开机启动时直接最小化到托盘，不显示窗口
+            print("[Main] 开机启动，最小化到系统托盘")
+            self.config_manager.set('is_autostart_session', False)  # 重置标记
+        else:
+            # 正常显示主窗口
+            self.main_window.show()
     
     def on_create_room(self, room_name: str):
         """创建房间"""
@@ -284,6 +318,11 @@ class WalkieTalkieApp(QObject):
         auto_rejoin = settings.get('auto_rejoin')
         if auto_rejoin is not None:
             self.config_manager.set('auto_rejoin', auto_rejoin)
+        
+        # 更新开机启动时最小化
+        start_minimized = settings.get('start_minimized')
+        if start_minimized is not None:
+            self.config_manager.set('start_minimized', start_minimized)
     
     def on_toggle_mute(self):
         """切换静音"""
@@ -442,6 +481,48 @@ class WalkieTalkieApp(QObject):
         self.system_tray.show_message("成员离开", f"{user_name} 离开了房间")
         self.on_members_updated(self.network_manager.get_members_list())
     
+    def _restore_members(self, saved_members):
+        """恢复保存的成员列表（房主重连时通知之前的成员）"""
+        
+        # 获取房主自己的IP（用于排除）
+        local_ip = self.config_manager.get_local_ip()
+        
+        # 提取历史成员的IP列表（排除房主自己，仅用于发送通知）
+        member_ips = []
+        for member_data in saved_members:
+            ip = member_data.get('ip')
+            name = member_data.get('name')
+            if ip and name:
+                # 排除房主自己
+                if ip == local_ip:
+                    print(f"[Main] 跳过房主自己: {name} ({ip})")
+                    continue
+                
+                member_ips.append(ip)
+                print(f"[Main] 发现历史成员: {name} ({ip})")
+        
+        # 如果是房主，延迟通知所有之前的成员房间已重启
+        # 注意：不直接添加到成员列表，等成员发送JOIN后再添加
+        if self.network_manager.is_host:
+            if member_ips:
+                print(f"[Main] 房主重连，将在1秒后通知 {len(member_ips)} 个历史成员（已排除自己）")
+                print(f"[Main] 当前房间成员：仅房主自己")
+                print(f"[Main] 等待成员响应后将自动加入...")
+                # 使用QTimer延迟发送通知，确保网络服务已准备就绪
+                QTimer.singleShot(1000, lambda: self._delayed_notify_members(member_ips))
+            else:
+                print(f"[Main] 没有找到其他历史成员，房间当前只有房主自己")
+        
+        # 仅更新UI显示，不保存成员列表（避免覆盖历史数据）
+        # 当成员真正加入时，会通过on_member_joined触发on_members_updated并保存
+        self.main_window.update_members(self.network_manager.get_members_list())
+    
+    def _delayed_notify_members(self, member_ips):
+        """延迟通知成员（确保网络服务已就绪）"""
+        print(f"[Main] 开始通知 {len(member_ips)} 个成员重新加入房间")
+        self.network_manager.notify_room_restart(member_ips)
+        print(f"[Main] 通知已发送，等待成员响应...")
+    
     def on_members_updated(self, members):
         """成员列表更新"""
         self.main_window.update_members(members)
@@ -518,6 +599,9 @@ class WalkieTalkieApp(QObject):
 
 def main():
     """主函数"""
+    # 检测是否是开机自动启动
+    is_autostart = '--autostart' in sys.argv
+    
     # 创建应用
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)  # 关闭窗口不退出程序
@@ -529,6 +613,13 @@ def main():
     # 设置应用图标
     from ui.icon_loader import load_app_icon
     app.setWindowIcon(load_app_icon())
+    
+    # 如果是开机启动，先标记到配置中
+    if is_autostart:
+        from config.config_manager import ConfigManager
+        config = ConfigManager()
+        config.set('is_autostart_session', True)
+        print("[Main] 检测到开机自动启动")
     
     # 创建主控制器
     walkie_talkie = WalkieTalkieApp()

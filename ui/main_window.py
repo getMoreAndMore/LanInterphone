@@ -199,6 +199,12 @@ class SettingsDialog(QDialog):
         self.auto_start_checkbox.setChecked(self.config.get("auto_start", False))
         layout.addRow("", self.auto_start_checkbox)
         
+        # 开机启动时最小化
+        self.start_minimized_checkbox = QCheckBox("开机启动时最小化到托盘")
+        self.start_minimized_checkbox.setChecked(self.config.get("start_minimized", False))
+        self.start_minimized_checkbox.setToolTip("勾选后，开机自动启动时不显示主窗口，直接最小化到系统托盘")
+        layout.addRow("", self.start_minimized_checkbox)
+        
         # 自动重连
         self.auto_rejoin_checkbox = QCheckBox("启动时自动加入上次房间")
         self.auto_rejoin_checkbox.setChecked(self.config.get("auto_rejoin", False))
@@ -264,6 +270,7 @@ class SettingsDialog(QDialog):
             "selected_ip": selected_ip,
             "port": port,
             "auto_start": self.auto_start_checkbox.isChecked(),
+            "start_minimized": self.start_minimized_checkbox.isChecked(),
             "auto_rejoin": self.auto_rejoin_checkbox.isChecked()
         }
 

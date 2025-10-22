@@ -54,7 +54,8 @@ class StartupManager:
                 winreg.KEY_WRITE
             )
             exe_path = StartupManager.get_executable_path()
-            winreg.SetValueEx(key, StartupManager.APP_NAME, 0, winreg.REG_SZ, f'"{exe_path}"')
+            # 添加 --autostart 参数以标识是开机自动启动
+            winreg.SetValueEx(key, StartupManager.APP_NAME, 0, winreg.REG_SZ, f'"{exe_path}" --autostart')
             winreg.CloseKey(key)
             return True
         except Exception as e:
