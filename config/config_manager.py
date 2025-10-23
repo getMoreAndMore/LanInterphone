@@ -26,6 +26,9 @@ class ConfigManager:
             "selected_ip": "",  # 用户选择的IP地址，为空则自动选择
             "theme": "light",
             "audio_codec": "pcm",
+            "sample_rate": 16000,  # 音频采样率（Hz）
+            "playback_blocksize": 16,  # 播放块大小（帧数）
+            "record_blocksize": None,  # 录音块大小（帧数），None=使用默认值
             "port": 9527,
             "last_members": [],  # 上次房间成员列表 [{"name": "xxx", "ip": "xxx"}, ...]
             "room_members": {},  # 房间成员字典 {room_name: [{"name": "xxx", "ip": "xxx"}, ...]}

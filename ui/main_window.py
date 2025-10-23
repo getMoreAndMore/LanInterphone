@@ -4,7 +4,8 @@
 from PyQt6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, 
                               QPushButton, QLabel, QLineEdit, QListWidget, 
                               QGroupBox, QRadioButton, QMessageBox, QDialog,
-                              QDialogButtonBox, QFormLayout, QCheckBox, QComboBox)
+                              QDialogButtonBox, QFormLayout, QCheckBox, QComboBox,
+                              QSpinBox, QTabWidget)
 from PyQt6.QtCore import Qt, pyqtSignal, QSize
 from PyQt6.QtGui import QFont, QIcon
 import socket
@@ -125,13 +126,20 @@ class SettingsDialog(QDialog):
         self.init_ui()
     
     def init_ui(self):
-        layout = QFormLayout()
+        main_layout = QVBoxLayout()
+        
+        # 创建标签页
+        tab_widget = QTabWidget()
+        
+        # ========== 基本设置标签页 ==========
+        basic_tab = QWidget()
+        basic_layout = QFormLayout()
         
         # 用户名
         self.username_edit = QLineEdit()
         self.username_edit.setText(self.config.get("user_name", ""))
         self.username_edit.setPlaceholderText("输入您的昵称")
-        layout.addRow("用户名:", self.username_edit)
+        basic_layout.addRow("用户名:", self.username_edit)
         
         # IP地址选择
         self.ip_combo = QComboBox()
@@ -157,13 +165,13 @@ class SettingsDialog(QDialog):
         ip_layout.addWidget(refresh_btn)
         ip_widget = QWidget()
         ip_widget.setLayout(ip_layout)
-        layout.addRow("本机IP:", ip_widget)
+        basic_layout.addRow("本机IP:", ip_widget)
         
         # 快捷键
         self.hotkey_edit = QLineEdit()
         self.hotkey_edit.setText(self.config.get("hotkey", "ctrl+alt+t"))
         self.hotkey_edit.setPlaceholderText("例如: ctrl+alt+t")
-        layout.addRow("快捷键:", self.hotkey_edit)
+        basic_layout.addRow("快捷键:", self.hotkey_edit)
         
         # 录音模式
         mode_layout = QHBoxLayout()
@@ -180,35 +188,153 @@ class SettingsDialog(QDialog):
         mode_layout.addWidget(self.toggle_radio)
         mode_widget = QWidget()
         mode_widget.setLayout(mode_layout)
-        layout.addRow("录音模式:", mode_widget)
+        basic_layout.addRow("录音模式:", mode_widget)
         
         # 添加说明标签
         mode_desc = QLabel("按住模式：按住快捷键时录音，松开停止\n切换模式：按一下开始录音，再按一下停止")
         mode_desc.setStyleSheet("color: gray; font-size: 9pt;")
         mode_desc.setWordWrap(True)
-        layout.addRow("", mode_desc)
+        basic_layout.addRow("", mode_desc)
         
         # 端口
         self.port_edit = QLineEdit()
         self.port_edit.setText(str(self.config.get("port", 9527)))
         self.port_edit.setPlaceholderText("默认: 9527")
-        layout.addRow("通信端口:", self.port_edit)
+        basic_layout.addRow("通信端口:", self.port_edit)
         
         # 开机自启动
         self.auto_start_checkbox = QCheckBox("开机自动启动")
         self.auto_start_checkbox.setChecked(self.config.get("auto_start", False))
-        layout.addRow("", self.auto_start_checkbox)
+        basic_layout.addRow("", self.auto_start_checkbox)
         
         # 开机启动时最小化
         self.start_minimized_checkbox = QCheckBox("开机启动时最小化到托盘")
         self.start_minimized_checkbox.setChecked(self.config.get("start_minimized", False))
         self.start_minimized_checkbox.setToolTip("勾选后，开机自动启动时不显示主窗口，直接最小化到系统托盘")
-        layout.addRow("", self.start_minimized_checkbox)
+        basic_layout.addRow("", self.start_minimized_checkbox)
         
         # 自动重连
         self.auto_rejoin_checkbox = QCheckBox("启动时自动加入上次房间")
         self.auto_rejoin_checkbox.setChecked(self.config.get("auto_rejoin", False))
-        layout.addRow("", self.auto_rejoin_checkbox)
+        basic_layout.addRow("", self.auto_rejoin_checkbox)
+        
+        basic_tab.setLayout(basic_layout)
+        tab_widget.addTab(basic_tab, "基本设置")
+        
+        # ========== 音频设置标签页 ==========
+        audio_tab = QWidget()
+        audio_layout = QFormLayout()
+        
+        # 采样率
+        self.sample_rate_combo = QComboBox()
+        sample_rates = [
+            ("8000 Hz - 电话音质", 8000),
+            ("16000 Hz - 对讲标准（推荐）", 16000),
+            ("22050 Hz - FM广播", 22050),
+            ("44100 Hz - CD音质", 44100),
+            ("48000 Hz - 专业音频", 48000)
+        ]
+        current_sample_rate = self.config.get("sample_rate", 16000)
+        for label, value in sample_rates:
+            self.sample_rate_combo.addItem(label, value)
+            if value == current_sample_rate:
+                self.sample_rate_combo.setCurrentText(label)
+        
+        audio_layout.addRow("采样率:", self.sample_rate_combo)
+        
+        # 采样率说明
+        sample_rate_desc = QLabel("采样率越高音质越好，但网络带宽占用越大\n对讲机使用16000 Hz已足够")
+        sample_rate_desc.setStyleSheet("color: gray; font-size: 9pt;")
+        sample_rate_desc.setWordWrap(True)
+        audio_layout.addRow("", sample_rate_desc)
+        
+        # 播放块大小（blocksize）
+        playback_blocksize_layout = QHBoxLayout()
+        self.playback_blocksize_spin = QSpinBox()
+        self.playback_blocksize_spin.setRange(8, 2048)
+        self.playback_blocksize_spin.setSingleStep(8)
+        self.playback_blocksize_spin.setValue(self.config.get("playback_blocksize", 16))
+        self.playback_blocksize_spin.setSuffix(" 帧")
+        self.playback_blocksize_spin.valueChanged.connect(self._update_playback_latency)
+        
+        self.playback_latency_label = QLabel()
+        self._update_playback_latency()
+        
+        playback_blocksize_layout.addWidget(self.playback_blocksize_spin)
+        playback_blocksize_layout.addWidget(self.playback_latency_label)
+        playback_blocksize_layout.addStretch()
+        
+        playback_blocksize_widget = QWidget()
+        playback_blocksize_widget.setLayout(playback_blocksize_layout)
+        audio_layout.addRow("播放块大小:", playback_blocksize_widget)
+        
+        # 播放块大小说明
+        playback_desc = QLabel("块越小延迟越低，但CPU负载越高\n推荐值: 8-32帧（超低延迟）")
+        playback_desc.setStyleSheet("color: gray; font-size: 9pt;")
+        playback_desc.setWordWrap(True)
+        audio_layout.addRow("", playback_desc)
+        
+        # 录音块大小（blocksize）
+        record_blocksize_layout = QHBoxLayout()
+        self.record_blocksize_spin = QSpinBox()
+        self.record_blocksize_spin.setRange(0, 2048)
+        self.record_blocksize_spin.setSingleStep(8)
+        self.record_blocksize_spin.setSpecialValueText("自动")
+        # 处理 None 值：None 表示自动，转换为 0
+        record_blocksize_value = self.config.get("record_blocksize", 0)
+        if record_blocksize_value is None:
+            record_blocksize_value = 0
+        self.record_blocksize_spin.setValue(record_blocksize_value)
+        self.record_blocksize_spin.setSuffix(" 帧")
+        self.record_blocksize_spin.valueChanged.connect(self._update_record_latency)
+        
+        self.record_latency_label = QLabel()
+        self._update_record_latency()
+        
+        record_blocksize_layout.addWidget(self.record_blocksize_spin)
+        record_blocksize_layout.addWidget(self.record_latency_label)
+        record_blocksize_layout.addStretch()
+        
+        record_blocksize_widget = QWidget()
+        record_blocksize_widget.setLayout(record_blocksize_layout)
+        audio_layout.addRow("录音块大小:", record_blocksize_widget)
+        
+        # 录音块大小说明
+        record_desc = QLabel("设置为'自动'使用系统默认值（推荐）\n手动设置可进一步优化延迟")
+        record_desc.setStyleSheet("color: gray; font-size: 9pt;")
+        record_desc.setWordWrap(True)
+        audio_layout.addRow("", record_desc)
+        
+        # 预设配置按钮
+        preset_layout = QHBoxLayout()
+        preset_label = QLabel("快速配置:")
+        
+        ultra_low_btn = QPushButton("超低延迟")
+        ultra_low_btn.clicked.connect(lambda: self._apply_preset("ultra_low"))
+        ultra_low_btn.setToolTip("采样率16000, 块大小8帧")
+        
+        standard_btn = QPushButton("标准模式")
+        standard_btn.clicked.connect(lambda: self._apply_preset("standard"))
+        standard_btn.setToolTip("采样率16000, 播放16帧, 录音自动")
+        
+        hq_btn = QPushButton("高质量")
+        hq_btn.clicked.connect(lambda: self._apply_preset("high_quality"))
+        hq_btn.setToolTip("采样率44100, 块大小512帧")
+        
+        preset_layout.addWidget(preset_label)
+        preset_layout.addWidget(ultra_low_btn)
+        preset_layout.addWidget(standard_btn)
+        preset_layout.addWidget(hq_btn)
+        preset_layout.addStretch()
+        
+        preset_widget = QWidget()
+        preset_widget.setLayout(preset_layout)
+        audio_layout.addRow("", preset_widget)
+        
+        audio_tab.setLayout(audio_layout)
+        tab_widget.addTab(audio_tab, "音频设置")
+        
+        main_layout.addWidget(tab_widget)
         
         # 按钮
         buttons = QDialogButtonBox(
@@ -217,9 +343,9 @@ class SettingsDialog(QDialog):
         )
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        layout.addRow(buttons)
+        main_layout.addWidget(buttons)
         
-        self.setLayout(layout)
+        self.setLayout(main_layout)
     
     def _get_all_lan_ips(self):
         """获取所有局域网IP"""
@@ -248,6 +374,55 @@ class SettingsDialog(QDialog):
         else:
             self.ip_combo.addItem("未检测到局域网IP")
     
+    def _update_playback_latency(self):
+        """更新播放延迟显示"""
+        blocksize = self.playback_blocksize_spin.value()
+        sample_rate = self.sample_rate_combo.currentData() if hasattr(self, 'sample_rate_combo') else 16000
+        latency = blocksize / sample_rate * 1000
+        self.playback_latency_label.setText(f"≈ {latency:.2f}ms")
+        self.playback_latency_label.setStyleSheet("color: gray;")
+    
+    def _update_record_latency(self):
+        """更新录音延迟显示"""
+        blocksize = self.record_blocksize_spin.value()
+        if blocksize == 0:
+            self.record_latency_label.setText("系统默认")
+            self.record_latency_label.setStyleSheet("color: gray;")
+        else:
+            sample_rate = self.sample_rate_combo.currentData() if hasattr(self, 'sample_rate_combo') else 16000
+            latency = blocksize / sample_rate * 1000
+            self.record_latency_label.setText(f"≈ {latency:.2f}ms")
+            self.record_latency_label.setStyleSheet("color: gray;")
+    
+    def _apply_preset(self, preset_name):
+        """应用预设配置"""
+        if preset_name == "ultra_low":
+            # 超低延迟：16000Hz, 8帧
+            self._set_sample_rate(16000)
+            self.playback_blocksize_spin.setValue(8)
+            self.record_blocksize_spin.setValue(8)
+        elif preset_name == "standard":
+            # 标准模式：16000Hz, 播放16帧, 录音自动
+            self._set_sample_rate(16000)
+            self.playback_blocksize_spin.setValue(16)
+            self.record_blocksize_spin.setValue(0)
+        elif preset_name == "high_quality":
+            # 高质量：44100Hz, 512帧
+            self._set_sample_rate(44100)
+            self.playback_blocksize_spin.setValue(512)
+            self.record_blocksize_spin.setValue(512)
+        
+        # 更新延迟显示
+        self._update_playback_latency()
+        self._update_record_latency()
+    
+    def _set_sample_rate(self, sample_rate):
+        """设置采样率"""
+        for i in range(self.sample_rate_combo.count()):
+            if self.sample_rate_combo.itemData(i) == sample_rate:
+                self.sample_rate_combo.setCurrentIndex(i)
+                break
+    
     def get_settings(self):
         """获取设置"""
         try:
@@ -263,6 +438,13 @@ class SettingsDialog(QDialog):
         if selected_ip == "未检测到局域网IP":
             selected_ip = ""
         
+        # 获取音频参数
+        sample_rate = self.sample_rate_combo.currentData()
+        playback_blocksize = self.playback_blocksize_spin.value()
+        record_blocksize = self.record_blocksize_spin.value()
+        if record_blocksize == 0:
+            record_blocksize = None  # 0表示自动，转换为None
+        
         return {
             "user_name": self.username_edit.text().strip(),
             "hotkey": self.hotkey_edit.text().strip(),
@@ -271,7 +453,10 @@ class SettingsDialog(QDialog):
             "port": port,
             "auto_start": self.auto_start_checkbox.isChecked(),
             "start_minimized": self.start_minimized_checkbox.isChecked(),
-            "auto_rejoin": self.auto_rejoin_checkbox.isChecked()
+            "auto_rejoin": self.auto_rejoin_checkbox.isChecked(),
+            "sample_rate": sample_rate,
+            "playback_blocksize": playback_blocksize,
+            "record_blocksize": record_blocksize
         }
 
 

@@ -35,8 +35,13 @@ class WalkieTalkieApp(QObject):
             config_manager=self.config_manager
         )
         
-        # 音频管理器
-        self.audio_manager = AudioManager()
+        # 音频管理器（使用配置中的参数）
+        self.audio_manager = AudioManager(
+            sample_rate=self.config_manager.get('sample_rate', 16000),
+            channels=1,
+            record_blocksize=self.config_manager.get('record_blocksize'),
+            playback_blocksize=self.config_manager.get('playback_blocksize', 16)
+        )
         
         # UI组件
         self.main_window = MainWindow(self.config_manager)
@@ -323,6 +328,31 @@ class WalkieTalkieApp(QObject):
         start_minimized = settings.get('start_minimized')
         if start_minimized is not None:
             self.config_manager.set('start_minimized', start_minimized)
+        
+        # 更新音频参数（需要重启才能生效）
+        audio_changed = False
+        new_sample_rate = settings.get('sample_rate')
+        if new_sample_rate and new_sample_rate != self.config_manager.get('sample_rate', 16000):
+            self.config_manager.set('sample_rate', new_sample_rate)
+            audio_changed = True
+        
+        new_playback_blocksize = settings.get('playback_blocksize')
+        if new_playback_blocksize is not None and new_playback_blocksize != self.config_manager.get('playback_blocksize', 16):
+            self.config_manager.set('playback_blocksize', new_playback_blocksize)
+            audio_changed = True
+        
+        new_record_blocksize = settings.get('record_blocksize')
+        if new_record_blocksize != self.config_manager.get('record_blocksize'):
+            self.config_manager.set('record_blocksize', new_record_blocksize)
+            audio_changed = True
+        
+        # 如果音频参数有更改，提示用户重启
+        if audio_changed:
+            QMessageBox.information(
+                self.main_window,
+                "提示",
+                "音频参数已保存，重启程序后生效"
+            )
     
     def on_toggle_mute(self):
         """切换静音"""

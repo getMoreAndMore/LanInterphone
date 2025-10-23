@@ -528,9 +528,10 @@ SOFTWARE.
                 self.update_progress("配置开机自启动...", "")
                 self.set_autostart(exe_path)
             
-            # 6. 创建卸载程序
-            self.update_progress("创建卸载程序...", "")
-            self.create_uninstaller()
+            # 6. 验证卸载程序
+            self.update_progress("验证卸载程序...", "")
+            if not self.verify_uninstaller():
+                raise Exception("卸载程序不存在")
             
             # 7. 写入注册表
             self.update_progress("写入系统注册表...", "")
@@ -579,7 +580,7 @@ SOFTWARE.
                 shortcut_path = os.path.join(start_menu, f"{self.app_name}.lnk")
             
             shortcut = shell.CreateShortCut(shortcut_path)
-            shortcut.Targetpath = target_path
+            shortcut.TargetPath = target_path  # 修复：Targetpath -> TargetPath
             shortcut.WorkingDirectory = os.path.dirname(target_path)
             
             # 设置图标
@@ -588,8 +589,14 @@ SOFTWARE.
                 shortcut.IconLocation = icon_path
             
             shortcut.save()
+            print(f"快捷方式已创建: {shortcut_path}")
+        except ImportError:
+            print(f"创建快捷方式失败: 缺少 pywin32 库")
+            print("请运行: pip install pywin32")
         except Exception as e:
             print(f"创建快捷方式失败: {e}")
+            import traceback
+            traceback.print_exc()
     
     def set_autostart(self, exe_path):
         """设置开机自启动"""
@@ -605,38 +612,14 @@ SOFTWARE.
         except Exception as e:
             print(f"设置自启动失败: {e}")
     
-    def create_uninstaller(self):
-        """创建卸载程序"""
-        uninstaller_content = f'''@echo off
-echo 正在卸载 {self.app_name}...
-echo.
-
-REM 停止可能运行的程序
-taskkill /F /IM "{self.app_name}.exe" 2>nul
-
-REM 删除开机自启动项
-reg delete "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" /v "{self.app_name}" /f 2>nul
-
-REM 删除快捷方式
-del "%USERPROFILE%\\Desktop\\{self.app_name}.lnk" 2>nul
-del "%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\{self.app_name}.lnk" 2>nul
-
-REM 删除注册表项
-reg delete "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{self.app_name}" /f 2>nul
-
-echo.
-echo 文件将在关闭此窗口后删除...
-echo 请手动删除安装目录: {self.install_path}
-echo.
-pause
-
-REM 删除安装目录（在新进程中延迟删除）
-start /min cmd /c "timeout /t 2 /nobreak >nul && rd /s /q \\"{self.install_path}\\" 2>nul"
-'''
-        
-        uninstaller_path = os.path.join(self.install_path, "uninstall.bat")
-        with open(uninstaller_path, 'w', encoding='gbk') as f:
-            f.write(uninstaller_content)
+    def verify_uninstaller(self):
+        """验证卸载程序是否存在"""
+        uninstaller_exe = os.path.join(self.install_path, "Uninstall.exe")
+        if not os.path.exists(uninstaller_exe):
+            print(f"警告：卸载程序不存在: {uninstaller_exe}")
+            return False
+        print(f"卸载程序已就位: {uninstaller_exe}")
+        return True
     
     def write_registry(self, exe_path):
         """写入注册表（添加/删除程序）"""
@@ -646,14 +629,16 @@ start /min cmd /c "timeout /t 2 /nobreak >nul && rd /s /q \\"{self.install_path}
                 f"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{self.app_name}"
             )
             
-            uninstall_cmd = os.path.join(self.install_path, "uninstall.bat")
+            # 使用独立的卸载程序 exe
+            uninstall_exe = os.path.join(self.install_path, "Uninstall.exe")
             
             winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, self.app_name)
             winreg.SetValueEx(key, "DisplayVersion", 0, winreg.REG_SZ, self.app_version)
             winreg.SetValueEx(key, "Publisher", 0, winreg.REG_SZ, self.publisher)
             winreg.SetValueEx(key, "InstallLocation", 0, winreg.REG_SZ, self.install_path)
             winreg.SetValueEx(key, "DisplayIcon", 0, winreg.REG_SZ, exe_path)
-            winreg.SetValueEx(key, "UninstallString", 0, winreg.REG_SZ, uninstall_cmd)
+            winreg.SetValueEx(key, "UninstallString", 0, winreg.REG_SZ, f'"{uninstall_exe}"')
+            winreg.SetValueEx(key, "QuietUninstallString", 0, winreg.REG_SZ, f'"{uninstall_exe}" /S')
             winreg.SetValueEx(key, "NoModify", 0, winreg.REG_DWORD, 1)
             winreg.SetValueEx(key, "NoRepair", 0, winreg.REG_DWORD, 1)
             

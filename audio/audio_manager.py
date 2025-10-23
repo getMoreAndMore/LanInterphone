@@ -13,9 +13,21 @@ from typing import Callable
 class AudioManager:
     """音频管理器"""
     
-    def __init__(self, sample_rate: int = 16000, channels: int = 1):
+    def __init__(self, sample_rate: int = 16000, channels: int = 1, 
+                 record_blocksize: int = None, playback_blocksize: int = 16):
+        """
+        初始化音频管理器
+        
+        Args:
+            sample_rate: 采样率，默认16000 Hz
+            channels: 声道数，默认1（单声道）
+            record_blocksize: 录音块大小（帧数），None表示使用默认值
+            playback_blocksize: 播放块大小（帧数），默认16帧（1ms@16kHz）
+        """
         self.sample_rate = sample_rate
         self.channels = channels
+        self.record_blocksize = record_blocksize  # 录音blocksize
+        self.playback_blocksize = playback_blocksize  # 播放blocksize
         self.recording = False
         self.playing = False
         
@@ -24,7 +36,7 @@ class AudioManager:
         self.record_stream = None
         
         # 播放队列（限制大小，避免积压）
-        self.play_queue = queue.Queue(maxsize=50)
+        self.play_queue = queue.Queue(maxsize=10)
         self.play_thread = None
         self.play_stream = None
         self.play_lock = threading.Lock()  # 播放线程锁
@@ -60,12 +72,25 @@ class AudioManager:
         
         try:
             print("[AudioManager] 创建音频输入流...")
-            self.record_stream = sd.InputStream(
-                samplerate=self.sample_rate,
-                channels=self.channels,
-                dtype='int16',
-                callback=self._record_callback
-            )
+            # 根据是否设置了record_blocksize来创建流
+            if self.record_blocksize is not None:
+                self.record_stream = sd.InputStream(
+                    samplerate=self.sample_rate,
+                    channels=self.channels,
+                    dtype='int16',
+                    blocksize=self.record_blocksize,
+                    callback=self._record_callback
+                )
+                print(f"[AudioManager] 录音blocksize: {self.record_blocksize}帧")
+            else:
+                self.record_stream = sd.InputStream(
+                    samplerate=self.sample_rate,
+                    channels=self.channels,
+                    dtype='int16',
+                    callback=self._record_callback
+                )
+                print("[AudioManager] 录音blocksize: 使用默认值")
+            
             self.record_stream.start()
             print("[AudioManager] 音频输入流已启动")
             
@@ -137,7 +162,7 @@ class AudioManager:
         while self.send_running:
             try:
                 # 从队列获取音频块（超时1秒）
-                audio_chunk = self.send_queue.get(timeout=1.0)
+                audio_chunk = self.send_queue.get(timeout=0.1)
                 
                 # 调用回调发送音频
                 if self.on_audio_chunk:
@@ -239,10 +264,10 @@ class AudioManager:
                 samplerate=self.sample_rate,
                 channels=self.channels,
                 dtype='int16',
-                blocksize=2048  # 设置合理的blocksize，避免延迟
+                blocksize=self.playback_blocksize
             )
             stream.start()
-            print(f"[AudioManager] 音频输出流已创建，采样率: {self.sample_rate}")
+            print(f"[AudioManager] 音频输出流已创建，采样率: {self.sample_rate}, blocksize: {self.playback_blocksize}帧")
             
             audio_count = 0
             idle_count = 0  # 空闲计数，用于自动退出
